@@ -35,7 +35,7 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(Sample Sample.cpp )
+add_executable(Sample Sample.cpp sample_edit.cpp)
 
 pico_set_program_name(Sample "Sample")
 pico_set_program_version(Sample "0.1")

@@ -7,6 +7,7 @@
 #include "hardware/irq.h"
 #include "hardware/timer.h"
 
+#include "sample_edit.h"
 
 #define BUTTON_PIN 16
 #define MIC_PIN 26       // GP26 -> ADC0
@@ -53,15 +54,7 @@ void start_adc_dma() {
     channel_config_set_read_increment(&c, false);
     channel_config_set_write_increment(&c, true);
     channel_config_set_dreq(&c, DREQ_ADC);
-
-    dma_channel_configure(
-        dma_chan_adc,
-        &c,
-        sample_buffer,   // destination
-        &adc_hw->fifo,   // source
-        NUM_SAMPLES,     // number of transfers
-        false
-    );
+    dma_channel_configure(dma_chan_adc, &c, sample_buffer, &adc_hw->fifo, NUM_SAMPLES, false);
 
     // Configure ADC
     adc_fifo_setup(true, true, 1, false, false);
@@ -98,20 +91,14 @@ void shiftreg_init(void) {
 
 // Send one byte to the 74HC595
 void shiftreg_send(uint8_t data) {
-    // Prepare to shift
     gpio_put(LATCH_PIN, 0);
-
-    // Shift 8 bits, MSB first
     for (int i = 7; i >= 0; i--) {
         gpio_put(CLOCK_PIN, 0);
         gpio_put(DATA_PIN, (data >> i) & 1);
         sleep_us(1); // Short delay for setup time
         gpio_put(CLOCK_PIN, 1);
         sleep_us(1); // Short delay for setup time
-
     }
-
-    // Latch to outputs
     gpio_put(LATCH_PIN, 1);
     sleep_us(1);
     gpio_put(LATCH_PIN, 0);
@@ -129,7 +116,6 @@ bool playback_timer_callback(repeating_timer_t *rt) {
     if (playing) {
         uint16_t sample = sample_buffer[play_index++];
         pwm_set_gpio_level(PWM_PIN, sample >> 4); // scale 12-bit to 8-bit
-
         if (play_index >= NUM_SAMPLES) {
             playing = false;
             return false; // stop repeating
@@ -149,73 +135,12 @@ void stop_playback() {
 void record_audio() {
     stop_playback();
     recording = true;
-
-    // Clear buffer and FIFO
     adc_fifo_drain();
-
-    // Start DMA
     dma_channel_set_write_addr(dma_chan_adc, sample_buffer, true);
-
-    // Start ADC
     adc_run(true);
-
-    // Wait until DMA complete
     dma_channel_wait_for_finish_blocking(dma_chan_adc);
-
-    // Stop ADC
     adc_run(false);
-
     recording = false;
-}
-
-void empty_samples(uint16_t *buffer, size_t length) {
-    for (size_t i = 0; i < length; i++) {
-        buffer[i] = 2048; // Midpoint for 12-bit audio
-    }
-}
-
-void normalize_samples(uint16_t *buffer, size_t length) {
-    uint16_t min_val = 0xFFFF;
-    uint16_t max_val = 0;
-
-    // Find min and max
-    for (size_t i = 0; i < length; i++) {
-        if (buffer[i] < min_val) min_val = buffer[i];
-        if (buffer[i] > max_val) max_val = buffer[i];
-    }
-
-    if (max_val == min_val) {
-        // Avoid divide by zero -> silence
-        for (size_t i = 0; i < length; i++) buffer[i] = 2048;
-        return;
-    }
-
-    // Normalize to 0..4095
-    float scale = 4095.0f / (float)(max_val - min_val);
-
-    for (size_t i = 0; i < length; i++) {
-        uint16_t shifted = buffer[i] - min_val;
-        uint16_t scaled  = (uint16_t)(shifted * scale);
-        buffer[i] = scaled;
-    }
-}
-
-void average_samples(uint16_t *buffer, size_t length, size_t factor) {
-    if (factor <= 1) return; // No averaging needed
-
-    size_t new_length = length / factor;
-    for (size_t i = 0; i < new_length; i++) {
-        uint32_t sum = 0;
-        for (size_t j = 0; j < factor; j++) {
-            sum += buffer[i * factor + j];
-        }
-        buffer[i] = sum / factor;
-    }
-
-    // Fill the rest with silence
-    for (size_t i = new_length; i < length; i++) {
-        buffer[i] = 2048; // Midpoint for 12-bit audio
-    }
 }
 
 // Wait until button is released, then wait a bit longer
@@ -233,37 +158,16 @@ void wait_for_button_release(uint gpio, uint32_t debounce_ms, uint32_t settle_ms
 }
 
 void playback(int note) {
-    // 1. Input Safety Check (optional but recommended)
     if (note < -12) note = -12;
     if (note > 12) note = 12;
-
-    // 2. Safely Cancel the Existing Timer
     if (playing) {
         cancel_repeating_timer(&timer);
     }
-
-    // 3. Calculate the New Timer Delay
-    
-    // Calculate the frequency factor using the well-tempered scale formula: 2^(note/12)
     float frequency_factor = powf(2.0f, (float)note / 12.0f);
-    
-    // Calculate the new effective sample rate
     float new_sample_rate = (float)PLAYBACK_SAMPLE_RATE * frequency_factor;
-    
-    // Calculate the delay in microseconds (1,000,000 / rate)
-    // The SDK requires a negative value for the delay when using the default alarm pool.
     int64_t delay_us = -(int64_t)(1000000.0f / new_sample_rate);
-    
-    // 4. Reset State Variables
     play_index = 0;
-    
-    // 5. Start the New Timer
-    playing = add_repeating_timer_us(
-        delay_us, 
-        playback_timer_callback, 
-        nullptr, 
-        &timer
-    );
+    playing = add_repeating_timer_us(delay_us, playback_timer_callback, nullptr, &timer);
 }
 
 // Wait until ambient noise rises above threshold before starting recording
@@ -300,15 +204,6 @@ void wait_for_sound_trigger(uint adc_input, uint16_t threshold, uint32_t timeout
     }
 }
 
-void iir_smooth_inplace(uint16_t *buf, size_t len, float alpha) {
-    if (len == 0) return;
-    float state = (float)buf[0];
-    for (size_t i = 0; i < len; ++i) {
-        state = state + alpha * ((float)buf[i] - state);
-        buf[i] = (uint16_t)state;
-    }
-}
-
 // --- Main ---
 int main() {
     repeating_timer_t melody_timer;
@@ -329,7 +224,7 @@ int main() {
     shiftreg_send(0);
 
     // 1. Initialize the GPIO pin
-    gpio_init(SMPS_MODE_PIN);
+    gpio_init(SMPS_MODE_PIN);   
     // 2. Set the GPIO pin to output mode
     gpio_set_dir(SMPS_MODE_PIN, GPIO_OUT);
      // 3. Drive the pin HIGH to force SMPS into PWM mode
