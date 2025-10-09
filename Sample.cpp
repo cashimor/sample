@@ -44,6 +44,7 @@ repeating_timer_t timer;
 // --- Button interrupt handler ---
 void button_irq(uint gpio, uint32_t events) {
     button_pressed = true;
+    gpio_set_irq_enabled(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, false);
 }
 
 // --- ADC DMA setup ---
@@ -264,6 +265,10 @@ int main() {
             //average_samples(sample_buffer[current_sample_index], NUM_SAMPLES, RECORD_SAMPLE_RATE / PLAYBACK_SAMPLE_RATE);
             // After recording, start playback
             save_sample_to_flash(current_sample_index, (uint8_t*)sample_buffer[current_sample_index], sizeof(sample_buffer[current_sample_index]));
+
+            // Clear any pending interrupts and re-enable for next press
+            gpio_clear_irq(BUTTON_PIN, GPIO_IRQ_EDGE_FALL);
+            gpio_set_irq_enabled(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, true);
         }
         if (next_note) {
             shiftreg_send(current_note);
