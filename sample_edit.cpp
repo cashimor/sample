@@ -59,28 +59,29 @@ void average_samples(uint16_t *buffer, size_t length, size_t factor) {
     }
 }
 
-bool save_sample_to_flash(uint8_t *data, size_t length) {
-    if (length > SAMPLE_FLASH_SIZE) {
+bool save_sample_to_flash(int sample_index, uint8_t *data, size_t length) {
+    if (length > SINGLE_SAMPLE_FLASH_SIZE) {
         return false;
     }
 
     uint32_t ints = save_and_disable_interrupts();  // disable interrupts during flash ops
+    uint32_t offset = FLASH_TARGET_OFFSET + (sample_index * SINGLE_SAMPLE_FLASH_SIZE);
 
     // Erase first (must erase before writing)
-    flash_range_erase(FLASH_TARGET_OFFSET, SAMPLE_FLASH_SIZE);
+    flash_range_erase(offset, SINGLE_SAMPLE_FLASH_SIZE);
 
     // Write the data
-    flash_range_program(FLASH_TARGET_OFFSET, data, length);
+    flash_range_program(offset, data, length);
 
     restore_interrupts(ints);
     return true;
 }
 
-const uint8_t* get_sample_flash_ptr() {
-    return (const uint8_t*)(XIP_BASE + FLASH_TARGET_OFFSET);
+const uint8_t* get_sample_flash_ptr(int sample_index) {
+    return (const uint8_t*)(XIP_BASE + FLASH_TARGET_OFFSET + (sample_index * SINGLE_SAMPLE_FLASH_SIZE));
 }
 
-void load_sample_from_flash(uint8_t *dest, size_t length) {
-    const uint8_t *src = get_sample_flash_ptr();
+void load_sample_from_flash(int sample_index, uint8_t *dest, size_t length) {
+    const uint8_t *src = get_sample_flash_ptr(sample_index);
     memcpy(dest, src, length);
 }

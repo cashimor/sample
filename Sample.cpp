@@ -29,7 +29,8 @@ extern "C" {
 #define RECORD_SECONDS 2
 #define NUM_SAMPLES (RECORD_SAMPLE_RATE * RECORD_SECONDS)
 
-static uint16_t sample_buffer[NUM_SAMPLES];
+static uint16_t sample_buffer[MAX_SAMPLES][NUM_SAMPLES];
+volatile int current_sample_index = 0;
 volatile bool recording = false;
 volatile bool playing = false;
 volatile bool button_pressed = false;
@@ -118,7 +119,7 @@ bool melody_timer_callback(repeating_timer_t *rt) {
 
 bool playback_timer_callback(repeating_timer_t *rt) {
     if (playing) {
-        uint16_t sample = sample_buffer[play_index++];
+        uint16_t sample = sample_buffer[current_sample_index][play_index++];
         pwm_set_gpio_level(PWM_PIN, sample >> 4); // scale 12-bit to 8-bit
         if (play_index >= NUM_SAMPLES) {
             playing = false;
@@ -136,11 +137,11 @@ void stop_playback() {
 }
 
 // --- Record function ---
-void record_audio() {
+void record_audio(int sample_index) {
     stop_playback();
     recording = true;
     adc_fifo_drain();
-    dma_channel_set_write_addr(dma_chan_adc, sample_buffer, true);
+    dma_channel_set_write_addr(dma_chan_adc, sample_buffer[sample_index], true);
     adc_run(true);
     dma_channel_wait_for_finish_blocking(dma_chan_adc);
     adc_run(false);
@@ -161,12 +162,13 @@ void wait_for_button_release(uint gpio, uint32_t debounce_ms, uint32_t settle_ms
     sleep_ms(settle_ms);
 }
 
-void playback(int note) {
+void playback(int sample_index, int note) {
     if (note < -12) note = -12;
     if (note > 12) note = 12;
     if (playing) {
         cancel_repeating_timer(&timer);
     }
+    current_sample_index = sample_index;
     float frequency_factor = powf(2.0f, (float)note / 12.0f);
     float new_sample_rate = (float)PLAYBACK_SAMPLE_RATE * frequency_factor;
     int64_t delay_us = -(int64_t)(1000000.0f / new_sample_rate);
@@ -242,28 +244,31 @@ int main() {
         &melody_timer
     );
 
-    load_sample_from_flash((uint8_t*)sample_buffer, sizeof(sample_buffer));
+    for (int i = 0; i < MAX_SAMPLES; i++) {
+        load_sample_from_flash(i, (uint8_t*)sample_buffer[i], sizeof(sample_buffer[i]));
+    }
 
     while (true) {
         if (button_pressed) {
             button_pressed = false;
       
             wait_for_button_release(BUTTON_PIN, 20, 100); // 20 ms debounce + 100 ms settle
+            current_sample_index = (current_sample_index + 1) % MAX_SAMPLES;
             // Wait for sound to start (threshold ~20–50 counts works well)
             gpio_put(LED_PIN, 1);  // LED on
             wait_for_sound_trigger(0, 120, 3000); // 3 s timeout
             gpio_put(LED_PIN, 0);  // LED off
-            record_audio();
-            //iir_smooth_inplace(sample_buffer, NUM_SAMPLES, 0.06f);
-            normalize_samples(sample_buffer, NUM_SAMPLES);
-            //average_samples(sample_buffer, NUM_SAMPLES, RECORD_SAMPLE_RATE / PLAYBACK_SAMPLE_RATE);
+            record_audio(current_sample_index);
+            //iir_smooth_inplace(sample_buffer[current_sample_index], NUM_SAMPLES, 0.06f);
+            normalize_samples(sample_buffer[current_sample_index], NUM_SAMPLES);
+            //average_samples(sample_buffer[current_sample_index], NUM_SAMPLES, RECORD_SAMPLE_RATE / PLAYBACK_SAMPLE_RATE);
             // After recording, start playback
-            save_sample_to_flash((uint8_t*)sample_buffer, sizeof(sample_buffer));
+            save_sample_to_flash(current_sample_index, (uint8_t*)sample_buffer[current_sample_index], sizeof(sample_buffer[current_sample_index]));
         }
         if (next_note) {
             shiftreg_send(current_note);
             next_note = false;
-            if (melody[current_note] != 127) playback(melody[current_note]);
+            if (melody[current_note] != 127) playback(current_sample_index, melody[current_note]);
             current_note = (current_note + 1) % (sizeof(melody) / sizeof(melody[0]));
         }
         sleep_ms(10);
