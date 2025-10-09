@@ -33,8 +33,9 @@ project(Sample C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Add executable. Default name is the project name, version 0.1
+set(PICO_FLASH_SIZE_MB 4)
 
+# Add executable. Default name is the project name, version 0.1
 add_executable(Sample Sample.cpp sample_edit.cpp)
 
 pico_set_program_name(Sample "Sample")
@@ -55,6 +56,8 @@ target_link_libraries(Sample hardware_dma)
 
 # Link the PWM hardware library
 target_link_libraries(Sample hardware_pwm)
+
+target_link_libraries(Sample hardware_flash hardware_sync)
 
 # Add the standard include files to the build
 target_include_directories(Sample PRIVATE

@@ -1,4 +1,8 @@
+#include <string.h> // Required for memcpy()
+
 #include "pico/stdlib.h"
+#include "hardware/flash.h"
+#include "hardware/sync.h"
 
 #include "sample_edit.h"
 
@@ -53,4 +57,30 @@ void average_samples(uint16_t *buffer, size_t length, size_t factor) {
     for (size_t i = new_length; i < length; i++) {
         buffer[i] = 2048; // Midpoint for 12-bit audio
     }
+}
+
+bool save_sample_to_flash(uint8_t *data, size_t length) {
+    if (length > SAMPLE_FLASH_SIZE) {
+        return false;
+    }
+
+    uint32_t ints = save_and_disable_interrupts();  // disable interrupts during flash ops
+
+    // Erase first (must erase before writing)
+    flash_range_erase(FLASH_TARGET_OFFSET, SAMPLE_FLASH_SIZE);
+
+    // Write the data
+    flash_range_program(FLASH_TARGET_OFFSET, data, length);
+
+    restore_interrupts(ints);
+    return true;
+}
+
+const uint8_t* get_sample_flash_ptr() {
+    return (const uint8_t*)(XIP_BASE + FLASH_TARGET_OFFSET);
+}
+
+void load_sample_from_flash(uint8_t *dest, size_t length) {
+    const uint8_t *src = get_sample_flash_ptr();
+    memcpy(dest, src, length);
 }

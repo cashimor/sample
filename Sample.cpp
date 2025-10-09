@@ -9,6 +9,10 @@
 
 #include "sample_edit.h"
 
+extern "C" {
+    extern const uint8_t __flash_binary_end;  // Provided by the linker
+}
+
 #define BUTTON_PIN 16
 #define MIC_PIN 26       // GP26 -> ADC0
 #define PWM_PIN 15
@@ -238,6 +242,8 @@ int main() {
         &melody_timer
     );
 
+    load_sample_from_flash((uint8_t*)sample_buffer, sizeof(sample_buffer));
+
     while (true) {
         if (button_pressed) {
             button_pressed = false;
@@ -248,10 +254,11 @@ int main() {
             wait_for_sound_trigger(0, 120, 3000); // 3 s timeout
             gpio_put(LED_PIN, 0);  // LED off
             record_audio();
-            iir_smooth_inplace(sample_buffer, NUM_SAMPLES, 0.06f);
+            //iir_smooth_inplace(sample_buffer, NUM_SAMPLES, 0.06f);
             normalize_samples(sample_buffer, NUM_SAMPLES);
             //average_samples(sample_buffer, NUM_SAMPLES, RECORD_SAMPLE_RATE / PLAYBACK_SAMPLE_RATE);
             // After recording, start playback
+            save_sample_to_flash((uint8_t*)sample_buffer, sizeof(sample_buffer));
         }
         if (next_note) {
             shiftreg_send(current_note);
