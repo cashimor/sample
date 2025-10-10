@@ -23,14 +23,24 @@ extern "C" {
 #define LATCH_PIN 18  // ST_CP
 #define CLOCK_PIN 19  // SH_CP
 
-#define RECORD_SAMPLE_RATE 44100
-#define PLAYBACK_SAMPLE_RATE 44100
+#define TRIGGER_BUTTON_PIN 20
+#define SAMPLE_BUTTON_PIN 21
+
+#define RECORD_SAMPLE_RATE 22050
+#define PLAYBACK_SAMPLE_RATE 22050
 
 #define RECORD_SECONDS 2
 #define NUM_SAMPLES (RECORD_SAMPLE_RATE * RECORD_SECONDS)
 
+#define POTENTIOMETER_PIN 27   // GP27 = ADC1
+
+#define BPM_POTENTIOMETER_PIN 28 // GP28 = ADC2
+#define MIN_INTERVAL_US     50000   // 50 ms (fastest)
+#define MAX_INTERVAL_US     400000  // 500 ms (slowest)
+#define CHANGE_THRESHOLD    120     // ADC delta to trigger update
+
 static uint16_t sample_buffer[MAX_SAMPLES][NUM_SAMPLES];
-volatile int current_sample_index = 0;
+volatile int current_playback_sample = 0;
 volatile bool recording = false;
 volatile bool playing = false;
 volatile bool button_pressed = false;
@@ -40,11 +50,11 @@ int dma_chan_adc;
 int dma_chan_pwm;
 
 repeating_timer_t timer;
+repeating_timer_t melody_timer;  // already exists somewhere
 
 // --- Button interrupt handler ---
 void button_irq(uint gpio, uint32_t events) {
     button_pressed = true;
-    gpio_set_irq_enabled(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, false);
 }
 
 // --- ADC DMA setup ---
@@ -120,7 +130,7 @@ bool melody_timer_callback(repeating_timer_t *rt) {
 
 bool playback_timer_callback(repeating_timer_t *rt) {
     if (playing) {
-        uint16_t sample = sample_buffer[current_sample_index][play_index++];
+        uint16_t sample = sample_buffer[current_playback_sample][play_index++];
         pwm_set_gpio_level(PWM_PIN, sample >> 4); // scale 12-bit to 8-bit
         if (play_index >= NUM_SAMPLES) {
             playing = false;
@@ -161,6 +171,7 @@ void wait_for_button_release(uint gpio, uint32_t debounce_ms, uint32_t settle_ms
 
     // Extra settle time for mechanical noise / finger noise
     sleep_ms(settle_ms);
+    button_pressed = false;
 }
 
 void playback(int sample_index, int note) {
@@ -169,7 +180,7 @@ void playback(int sample_index, int note) {
     if (playing) {
         cancel_repeating_timer(&timer);
     }
-    current_sample_index = sample_index;
+    current_playback_sample = sample_index;
     float frequency_factor = powf(2.0f, (float)note / 12.0f);
     float new_sample_rate = (float)PLAYBACK_SAMPLE_RATE * frequency_factor;
     int64_t delay_us = -(int64_t)(1000000.0f / new_sample_rate);
@@ -211,35 +222,90 @@ void wait_for_sound_trigger(uint adc_input, uint16_t threshold, uint32_t timeout
     }
 }
 
+void set_button_pin(int pin) {
+    gpio_init(pin);
+    gpio_set_dir(pin, GPIO_IN);
+    gpio_pull_up(pin);
+}
+
+int read_potentiometer_note() {
+    adc_select_input(1);
+    uint16_t raw = adc_read();  // 12-bit value: 0–4095
+    float normalized = raw / 4095.0f;
+    int note = (int) ((normalized * 24.0f) - 12.0f);
+    if (note < -12) note = -12;
+    if (note > 12)  note = 12;
+    return note;
+}
+
+int64_t map_adc_to_interval(uint16_t adc_value) {
+    float fraction = adc_value / 4095.0f;
+    return (int64_t)(MIN_INTERVAL_US + (1.0f - fraction) * (MAX_INTERVAL_US - MIN_INTERVAL_US));
+}
+
+void update_melody_speed_if_changed() {
+    static uint16_t last_adc = 0;
+    static int64_t current_interval = 200000;  // default starting value
+
+    adc_select_input(2);  // GP28 = ADC2
+    uint16_t adc_value = adc_read();
+
+    // Check if significant change occurred
+    if (abs((int)adc_value - (int)last_adc) > CHANGE_THRESHOLD) {
+        last_adc = adc_value;
+
+        int64_t new_interval = map_adc_to_interval(adc_value);
+
+        if (new_interval != current_interval) {
+            current_interval = new_interval;
+
+            // Stop and restart the timer
+            cancel_repeating_timer(&melody_timer);
+            add_repeating_timer_us(
+                current_interval,
+                melody_timer_callback,
+                nullptr,
+                &melody_timer
+            );
+        }
+    }
+}
+
 // --- Main ---
 int main() {
-    repeating_timer_t melody_timer;
+    bool debounce = false;
     int current_note = 0;
-    const int8_t melody[] = { 0, 2, 4, 0, 0, 2, 4, 0, 4, 5, 7, 127, 4, 5, 7, 127, 7, 9, 7, 5, 4, 0, 127, 7, 9, 7, 5, 4, 0, 127, 0, -5, 0, 127, 0, -5, 0, 127 };
-
+    int current_sample = 0;
+    int note = 0;
+    uint8_t rhythm[] = { 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127 };
+    int8_t melody[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     stdio_init_all();
 
-    gpio_init(BUTTON_PIN);
-    gpio_set_dir(BUTTON_PIN, GPIO_IN);
-    gpio_pull_up(BUTTON_PIN);
+    set_button_pin(BUTTON_PIN);
     gpio_set_irq_enabled_with_callback(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, true, &button_irq);
+
+    set_button_pin(TRIGGER_BUTTON_PIN);
+    set_button_pin(SAMPLE_BUTTON_PIN);
+
     gpio_init(LED_PIN);
     gpio_set_dir(LED_PIN, GPIO_OUT);
     start_adc_dma();
     pwm_setup();
     shiftreg_init();
     shiftreg_send(0);
+    adc_gpio_init(POTENTIOMETER_PIN);  // Enable ADC on GP27
+    adc_gpio_init(BPM_POTENTIOMETER_PIN);  // Enable ADC on GP28
 
     // 1. Initialize the GPIO pin
     gpio_init(SMPS_MODE_PIN);   
     // 2. Set the GPIO pin to output mode
     gpio_set_dir(SMPS_MODE_PIN, GPIO_OUT);
-     // 3. Drive the pin HIGH to force SMPS into PWM mode
-     // This is the step that reduces the ADC ripple noise.
-     gpio_put(SMPS_MODE_PIN, 1);
+    // 3. Drive the pin HIGH to force SMPS into PWM mode
+    // This is the step that reduces the ADC ripple noise.
+    gpio_put(SMPS_MODE_PIN, 1);
 
     add_repeating_timer_us(
-        500000, 
+        200000, 
         melody_timer_callback, 
         nullptr, 
         &melody_timer
@@ -251,31 +317,52 @@ int main() {
 
     while (true) {
         if (button_pressed) {
-            button_pressed = false;
-      
             wait_for_button_release(BUTTON_PIN, 20, 100); // 20 ms debounce + 100 ms settle
-            current_sample_index = (current_sample_index + 1) % MAX_SAMPLES;
+            // current_sample_index = (current_sample_index + 1) % MAX_SAMPLES;
             // Wait for sound to start (threshold ~20–50 counts works well)
             gpio_put(LED_PIN, 1);  // LED on
             wait_for_sound_trigger(0, 120, 3000); // 3 s timeout
             gpio_put(LED_PIN, 0);  // LED off
-            record_audio(current_sample_index);
+            record_audio(current_sample);
             //iir_smooth_inplace(sample_buffer[current_sample_index], NUM_SAMPLES, 0.06f);
-            normalize_samples(sample_buffer[current_sample_index], NUM_SAMPLES);
+            normalize_samples(sample_buffer[current_sample], NUM_SAMPLES);
             //average_samples(sample_buffer[current_sample_index], NUM_SAMPLES, RECORD_SAMPLE_RATE / PLAYBACK_SAMPLE_RATE);
             // After recording, start playback
-            save_sample_to_flash(current_sample_index, (uint8_t*)sample_buffer[current_sample_index], sizeof(sample_buffer[current_sample_index]));
+            save_sample_to_flash(current_sample, (uint8_t*)sample_buffer[current_sample], sizeof(sample_buffer[current_sample]));
 
             // Clear any pending interrupts and re-enable for next press
-            gpio_clear_irq(BUTTON_PIN, GPIO_IRQ_EDGE_FALL);
             gpio_set_irq_enabled(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, true);
         }
         if (next_note) {
-            shiftreg_send(current_note);
             next_note = false;
-            if (melody[current_note] != 127) playback(current_sample_index, melody[current_note]);
-            current_note = (current_note + 1) % (sizeof(melody) / sizeof(melody[0]));
+            if (rhythm[current_note] < 127) {
+              playback(rhythm[current_note], melody[current_note]);
+            }
+            current_note = (current_note + 1) % (sizeof(rhythm) / sizeof(rhythm[0]));
+            shiftreg_send(current_note + current_sample * 16);
         }
+        if (gpio_get(SAMPLE_BUTTON_PIN) == 0) {
+            wait_for_button_release(SAMPLE_BUTTON_PIN, 20, 100);
+            current_sample = (current_sample + 1) % MAX_SAMPLES;
+            shiftreg_send(current_note + current_sample * 16);
+        }
+
+        if (gpio_get(TRIGGER_BUTTON_PIN) == 0) {
+            if (!debounce) {
+                debounce = true;
+                note = read_potentiometer_note();
+                playback(current_sample, note);
+                if (rhythm[current_note] == current_sample) {
+                    rhythm[current_note] = 127;
+                } else {
+                    melody[current_note] = note;
+                    rhythm[current_note] = current_sample;
+                }
+            }
+        } else {
+            debounce = false;
+        }
+        update_melody_speed_if_changed();
         sleep_ms(10);
     }
 }

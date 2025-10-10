@@ -4,8 +4,8 @@
 #include "pico/stdlib.h"
 
 #define FLASH_TARGET_OFFSET (3 * 1024 * 1024) // 3 MB offset from start of flash
-#define MAX_SAMPLES 2
-#define SINGLE_SAMPLE_FLASH_SIZE (128 * 1024)
+#define MAX_SAMPLES 3
+#define SINGLE_SAMPLE_FLASH_SIZE (256 * 1024)
 #define SAMPLE_FLASH_SIZE   (MAX_SAMPLES * SINGLE_SAMPLE_FLASH_SIZE) // 1 MB reserved for samples
 
 void normalize_samples(uint16_t *buffer, size_t length);
